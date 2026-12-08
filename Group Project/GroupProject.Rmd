@@ -1,0 +1,378 @@
+
+---
+title: "Bank Marketing Classification"
+author: " "
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+---
+
+# Introduction
+
+This assignment uses the Bank Marketing dataset to predict whether a client subscribed to a term deposit.
+
+Two classification methods will be used:
+
+1. **k-Nearest Neighbors (Mod 4):** Finds the k most similar clients and predicts the outcome that occurs most often among those neighbors.
+
+2. **Naive Bayes (Mod 5):** Uses the frequency of client characteristics among subscribers and non-subscribers to estimate the probability of subscription.
+
+Both models will use age group, job, and contact month as predictors. The outcome variable is `y`, where yes means the client subscribed and no means the client did not subscribe.
+
+# 1. Import and Prepare the Data
+
+The dataset is separated by semicolons, so `sep = ";"` is used when importing the file. Make sure `bank-full.csv` is in the same folder as this R Markdown file.
+
+```{r setup, message=FALSE, warning=FALSE}
+
+# Install package if needed
+# install.packages("class")
+
+library(class)
+
+# Import dataset
+bank <- read.csv("bank-full.csv",
+                 sep = ";",
+                 stringsAsFactors = FALSE)
+
+# Examine the dataset
+dim(bank)
+head(bank)
+str(bank)
+
+```
+
+Create age groups and convert the categorical variables into factors.
+
+```{r prepare-data}
+
+# Create age groups
+bank$age_group <- cut(
+  bank$age,
+  breaks = c(-Inf, 29, 39, 49, 59, Inf),
+  labels = c("Under 30", "30-39", "40-49", "50-59", "60+")
+)
+
+# Convert variables into factors
+bank$age_group <- factor(bank$age_group)
+bank$job <- factor(bank$job)
+bank$month <- factor(bank$month)
+bank$y <- factor(bank$y, levels = c("no", "yes"))
+
+# Select variables used in the models
+bank_model <- bank[, c("age_group", "job", "month", "y")]
+
+# Check for missing values
+colSums(is.na(bank_model))
+
+# Count subscribers and non-subscribers
+table(bank_model$y)
+
+```
+
+# 2. Create Training and Testing Sets
+
+The dataset is divided into 70% training data and 30% testing data. The training data is used to build the models, while the testing data is used to evaluate their predictions.
+
+The split is stratified by the outcome so that both datasets maintain similar proportions of subscribers and non-subscribers.
+
+```{r split-data}
+
+set.seed(123)
+
+# Separate rows by outcome
+no_rows <- which(bank_model$y == "no")
+yes_rows <- which(bank_model$y == "yes")
+
+# Select 70% from each outcome group
+train_no <- sample(no_rows,
+                   size = floor(0.70 * length(no_rows)))
+
+train_yes <- sample(yes_rows,
+                    size = floor(0.70 * length(yes_rows)))
+
+# Combine training rows
+train_rows <- c(train_no, train_yes)
+
+# Create training and testing datasets
+train_data <- bank_model[train_rows, ]
+test_data <- bank_model[-train_rows, ]
+
+# Check dataset sizes
+nrow(train_data)
+nrow(test_data)
+
+# Check outcome proportions
+prop.table(table(train_data$y))
+prop.table(table(test_data$y))
+
+```
+
+# 3. k-Nearest Neighbors (Mod 4)
+
+k-Nearest Neighbors classifies a client by comparing the client's characteristics with clients in the training data. It finds the k closest clients and predicts the outcome that receives the majority vote.
+
+Because k-NN calculates distances numerically, the categorical predictors must be converted into dummy variables.
+
+```{r knn-model}
+
+# Convert categorical variables into dummy variables
+x_all <- model.matrix(
+  ~ age_group + job + month - 1,
+  data = bank_model
+)
+
+# Separate training and testing predictors
+x_train <- x_all[train_rows, , drop = FALSE]
+x_test <- x_all[-train_rows, , drop = FALSE]
+
+# Training outcome
+train_y <- train_data$y
+
+# Select k
+k_value <- 5
+
+# Run k-NN
+set.seed(123)
+
+knn_prediction <- class::knn(
+  train = x_train,
+  test = x_test,
+  cl = train_y,
+  k = k_value
+)
+
+# Confusion matrix
+knn_results <- table(
+  Predicted = knn_prediction,
+  Actual = test_data$y
+)
+
+knn_results
+
+```
+
+## Evaluate the k-NN Model
+
+Accuracy measures the proportion of testing clients classified correctly. Sensitivity measures the proportion of actual subscribers correctly identified by the model.
+
+```{r knn-evaluation}
+
+# Calculate accuracy
+knn_accuracy <- mean(knn_prediction == test_data$y)
+
+# Calculate sensitivity
+knn_sensitivity <- sum(
+  knn_prediction == "yes" & test_data$y == "yes"
+) / sum(test_data$y == "yes")
+
+# Display results
+knn_accuracy
+knn_sensitivity
+
+```
+
+# 4. Naive Bayes (Mod 5)
+
+Naive Bayes estimates the probability that a client will subscribe by examining how frequently each characteristic appears among subscribers and non-subscribers.
+
+It combines information from age group, job, and contact month to estimate the probability of subscription.
+
+Unlike k-NN, Naive Bayes can use categorical predictors directly, so dummy-variable conversion is not required.
+
+The following function builds a Naive Bayes classifier using base R. Laplace smoothing is included to prevent zero probabilities when a category does not appear in a particular outcome group.
+
+```{r naive-bayes-function}
+
+# Create Naive Bayes classification function
+naive_bayes <- function(train_data, test_data,
+                        predictors, outcome = "y",
+                        laplace = 1) {
+
+  # Identify outcome classes
+  classes <- levels(train_data[[outcome]])
+
+  # Create matrix for log probabilities
+  log_probs <- matrix(
+    0,
+    nrow = nrow(test_data),
+    ncol = length(classes),
+    dimnames = list(NULL, classes)
+  )
+
+  # Calculate probabilities for each class
+  for (cl in classes) {
+
+    # Identify observations belonging to this class
+    class_rows <- train_data[[outcome]] == cl
+
+    # Calculate prior probability
+    prior <- (sum(class_rows) + laplace) /
+      (nrow(train_data) + laplace * length(classes))
+
+    # Start with prior probability
+    log_probs[, cl] <- log(prior)
+
+    # Calculate conditional probabilities
+    for (variable in predictors) {
+
+      # Get possible values of the predictor
+      values <- levels(train_data[[variable]])
+
+      # Count occurrences within the current class
+      counts <- table(
+        factor(
+          train_data[[variable]][class_rows],
+          levels = values
+        )
+      )
+
+      # Apply Laplace smoothing
+      conditional_prob <- (counts + laplace) /
+        (sum(class_rows) + laplace * length(values))
+
+      # Get testing observations
+      client_values <- as.character(test_data[[variable]])
+
+      # Add log conditional probabilities
+      log_probs[, cl] <- log_probs[, cl] +
+        log(as.numeric(conditional_prob[client_values]))
+    }
+  }
+
+  # Convert log probabilities into probabilities
+  adjusted_probs <- exp(
+    log_probs - apply(log_probs, 1, max)
+  )
+
+  probabilities <- adjusted_probs /
+    rowSums(adjusted_probs)
+
+  # Predict the most likely class
+  predictions <- classes[
+    max.col(log_probs, ties.method = "first")
+  ]
+
+  # Return predictions and probabilities
+  return(list(
+    prediction = factor(predictions, levels = classes),
+    probabilities = probabilities
+  ))
+}
+
+```
+
+## Run the Naive Bayes Model
+
+```{r naive-bayes-model}
+
+# Run Naive Bayes using base R
+nb_model <- naive_bayes(
+  train_data = train_data,
+  test_data = test_data,
+  predictors = c("age_group", "job", "month"),
+  outcome = "y"
+)
+
+# Store predictions
+nb_prediction <- nb_model$prediction
+
+# Store probabilities
+nb_probabilities <- nb_model$probabilities
+
+# Confusion matrix
+nb_results <- table(
+  Predicted = nb_prediction,
+  Actual = test_data$y
+)
+
+nb_results
+
+```
+
+## Evaluate the Naive Bayes Model
+
+Accuracy measures the proportion of testing clients classified correctly. Sensitivity measures the proportion of actual subscribers correctly identified by the model.
+
+```{r naive-bayes-evaluation}
+
+# Calculate accuracy
+nb_accuracy <- mean(nb_prediction == test_data$y)
+
+# Calculate sensitivity
+nb_sensitivity <- sum(
+  nb_prediction == "yes" & test_data$y == "yes"
+) / sum(test_data$y == "yes")
+
+# Display results
+nb_accuracy
+nb_sensitivity
+
+```
+
+## Subscription Probability Examples
+
+The following table displays the actual outcome, predicted outcome, and estimated probability of subscription for the first 10 clients in the testing dataset.
+
+```{r probability-examples}
+
+# Display first 10 testing clients
+probability_examples <- data.frame(
+  Actual = test_data$y[1:10],
+  Predicted = nb_prediction[1:10],
+  Probability_No = nb_probabilities[1:10, "no"],
+  Probability_Yes = nb_probabilities[1:10, "yes"]
+)
+
+probability_examples
+
+```
+
+# 5. Compare the Models
+
+The two models are compared using testing accuracy and sensitivity.
+
+Accuracy measures overall correctness, while sensitivity measures how well the model identifies clients who actually subscribed.
+
+```{r model-comparison}
+
+# Create model comparison table
+model_comparison <- data.frame(
+  Model = c("k-Nearest Neighbors", "Naive Bayes"),
+  Accuracy = c(knn_accuracy, nb_accuracy),
+  Sensitivity = c(knn_sensitivity, nb_sensitivity)
+)
+
+# Display comparison
+model_comparison
+
+```
+
+## Identify the Best Model
+
+Identify the model with the higher testing accuracy.
+
+```{r best-model}
+
+best_model <- model_comparison$Model[
+  which.max(model_comparison$Accuracy)
+]
+
+best_model
+
+```
+
+# 6. Conclusion
+
+The k-Nearest Neighbors model predicts subscription by finding clients with similar age groups, jobs, and contact months, then using the majority outcome among those neighbors.
+
+The Naive Bayes model uses the frequency of each characteristic among subscribers and non-subscribers to estimate the probability that a client will subscribe.
+
+The model comparison table shows which method performed better on the testing data. A higher accuracy means that the model made more correct predictions overall. Sensitivity is also important because it measures how well the model identifies clients who actually subscribed.
+
+The model with the higher accuracy may not always be the best choice if identifying subscribers is the main goal.
+
+This analysis uses age group, job, and contact month as predictors. Other variables in the original dataset are not included in these models.
