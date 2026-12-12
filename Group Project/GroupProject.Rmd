@@ -277,18 +277,227 @@ dim(x_train)
 dim(x_test)
 ```
 
+
+
+
+
+
+```{r}
+
+# Hyperparameter Optimization
+
+# Candidate k-values
+k_values <- c(1, 3, 5, 7, 9, 11, 15, 21)
+
+# Separate training observations by outcome
+no_indices <- which(train_y == "no")
+yes_indices <- which(train_y == "yes")
+
+# Select 80% of training data for model development
+subtrain_no <- sample(
+  no_indices,
+  size = floor(0.80 * length(no_indices))
+)
+
+subtrain_yes <- sample(
+  yes_indices,
+  size = floor(0.80 * length(yes_indices))
+)
+
+subtrain_rows <- c(subtrain_no, subtrain_yes)
+
+# Remaining 20% used for validation
+validation_rows <- setdiff(
+  seq_len(nrow(x_train)),
+  subtrain_rows
+)
+
+# Create temporary training and validation datasets
+x_subtrain <- x_train[subtrain_rows, , drop = FALSE]
+y_subtrain <- train_y[subtrain_rows]
+
+x_validation <- x_train[validation_rows, , drop = FALSE]
+y_validation <- train_y[validation_rows]
+
+# Recalculate numerical scaling using only subtraining data
+for (variable in intersect(numeric_vars, colnames(x_train))) {
+
+  sub_mean <- mean(x_subtrain[, variable])
+  sub_sd <- sd(x_subtrain[, variable])
+
+  if (is.finite(sub_sd) && sub_sd > 0) {
+
+    x_subtrain[, variable] <-
+      (x_subtrain[, variable] - sub_mean) / sub_sd
+
+    x_validation[, variable] <-
+      (x_validation[, variable] - sub_mean) / sub_sd
+
+  } else {
+
+    x_subtrain[, variable] <- 0
+    x_validation[, variable] <- 0
+  }
+}
+
+# Calculate AUC using ranked probability scores
+auc_score <- function(probabilities, actual) {
+
+  positive <- actual == "yes"
+
+  n_positive <- sum(positive)
+  n_negative <- sum(!positive)
+
+  probability_ranks <- rank(
+    probabilities,
+    ties.method = "average"
+  )
+
+  auc <- (
+    sum(probability_ranks[positive]) -
+      n_positive * (n_positive + 1) / 2
+  ) / (n_positive * n_negative)
+
+  return(auc)
+}
+
+# Create results table
+k_results <- data.frame(
+  k = k_values,
+  Accuracy = NA_real_,
+  Sensitivity = NA_real_,
+  AUC = NA_real_
+)
+
+# Evaluate each candidate k-value
+for (i in seq_along(k_values)) {
+
+  current_k <- k_values[i]
+
+
+  validation_model <- tryCatch({
+
+    prediction <- class::knn(
+      train = x_subtrain,
+      test = x_validation,
+      cl = y_subtrain,
+      k = current_k,
+      prob = TRUE,
+      use.all = FALSE
+    )
+
+    winning_probability <- attr(prediction, "prob")
+
+    probability_yes <- ifelse(
+      prediction == "yes",
+      winning_probability,
+      1 - winning_probability
+    )
+
+    list(
+      prediction = prediction,
+      probability_yes = probability_yes
+    )
+
+  }, error = function(e) {
+
+    message(
+      "Using fallback for k = ",
+      current_k
+    )
+
+
+
+    knn_fallback(
+      train = x_subtrain,
+      test = x_validation,
+      cl = y_subtrain,
+      k = current_k
+    )
+  })
+
+  # Calculate validation accuracy
+  k_results$Accuracy[i] <- mean(
+    validation_model$prediction == y_validation
+  )
+
+  # Calculate validation sensitivity
+  k_results$Sensitivity[i] <- sum(
+    validation_model$prediction == "yes" &
+      y_validation == "yes"
+  ) / sum(y_validation == "yes")
+
+  # Calculate validation AUC
+  k_results$AUC[i] <- auc_score(
+    validation_model$probability_yes,
+    y_validation
+  )
+
+  message("Completed k = ", current_k)
+}
+
+# Select optimal k based on highest validation AUC
+k_value <- k_results$k[
+  which.max(k_results$AUC)
+]
+
+# Display results
+knitr::kable(
+  k_results,
+  digits = 4,
+  caption = "k-NN Hyperparameter Optimization"
+)
+
+cat("Optimal k-value:", k_value)
+
+# Plot validation AUC for each k-value
+
+plot(
+  k_results$k,
+  k_results$AUC,
+  type = "b",
+  pch = 19,
+  col = "steelblue",
+  lwd = 2,
+  xaxt = "n",
+  main = "Optimal k-Value Selection",
+  xlab = "Number of Neighbors (k)",
+  ylab = "Validation AUC"
+)
+
+axis(1, at = k_values)
+
+# Highlight optimal k-value
+abline(
+  v = k_value,
+  col = "red",
+  lty = 2
+)
+
+points(
+  k_value,
+  max(k_results$AUC),
+  col = "red",
+  pch = 19,
+  cex = 1.5
+)
+
+legend(
+  "bottomright",
+  legend = paste("Optimal k =", k_value),
+  col = "red",
+  lty = 2,
+  bty = "n"
+)
+
+```
+
+
+
 ## Run the k-NN Model
 
-The class package is used to perform k-NN classification.
-A fallback function is included because categorical data
-can create a large number of equal-distance neighbors,
-which may cause the standard knn function to return an error.
-
-The fallback randomly selects among equally close neighbors
-without changing the original predictor values.
 
 ```{r knn-model}
-k_value <- 5
 
 
 
