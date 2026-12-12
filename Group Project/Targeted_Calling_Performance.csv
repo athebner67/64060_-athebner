@@ -1,0 +1,3 @@
+"Model","Clients_Called","Subscribers","Response_Rate","Lift","Subscriber_Capture"
+"k-Nearest Neighbors",2713,668,0.246221894581644,2.10444472470411,0.420919974795211
+"Naive Bayes",2713,750,0.276446737928492,2.3627747657606,0.472589792060492

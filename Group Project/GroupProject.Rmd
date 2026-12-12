@@ -1,8 +1,8 @@
 
 ---
 title: "Bank Marketing Classification"
-author: " "
-date: "`r Sys.Date()`"
+author: "Austin Thebner, Jestin Rubin, Peter Tobola"
+date: "12/15/26"
 output:
   html_document:
     toc: true
@@ -10,140 +10,397 @@ output:
     number_sections: true
 ---
 
-# Introduction
-
-This assignment uses the Bank Marketing dataset to predict whether a client subscribed to a term deposit.
-
-Two classification methods will be used:
-
-1. **k-Nearest Neighbors (Mod 4):** Finds the k most similar clients and predicts the outcome that occurs most often among those neighbors.
-
-2. **Naive Bayes (Mod 5):** Uses the frequency of client characteristics among subscribers and non-subscribers to estimate the probability of subscription.
-
-Both models will use age group, job, and contact month as predictors. The outcome variable is `y`, where yes means the client subscribed and no means the client did not subscribe.
-
-# 1. Import and Prepare the Data
-
-The dataset is separated by semicolons, so `sep = ";"` is used when importing the file. Make sure `bank-full.csv` is in the same folder as this R Markdown file.
+# 1. Import the Data
 
 ```{r setup, message=FALSE, warning=FALSE}
-
-# Install package if needed
-# install.packages("class")
-
 library(class)
 
-# Import dataset
 bank <- read.csv("bank-full.csv",
                  sep = ";",
                  stringsAsFactors = FALSE)
 
-# Examine the dataset
 dim(bank)
 head(bank)
 str(bank)
-
 ```
 
-Create age groups and convert the categorical variables into factors.
+# 2. Prepare the Data
+
+The predictors include demographic information, financial
+information, and contact information.
+
+Age is separated into groups to make comparisons between
+clients easier.
 
 ```{r prepare-data}
-
-# Create age groups
 bank$age_group <- cut(
   bank$age,
   breaks = c(-Inf, 29, 39, 49, 59, Inf),
-  labels = c("Under 30", "30-39", "40-49", "50-59", "60+")
+  labels = c("Under 30", "30-39", "40-49",
+             "50-59", "60+")
 )
 
-# Convert variables into factors
-bank$age_group <- factor(bank$age_group)
-bank$job <- factor(bank$job)
-bank$month <- factor(bank$month)
 bank$y <- factor(bank$y, levels = c("no", "yes"))
 
-# Select variables used in the models
-bank_model <- bank[, c("age_group", "job", "month", "y")]
+categorical_vars <- c(
+  "age_group",
+  "job",
+  "marital",
+  "education",
+  "default",
+  "housing",
+  "loan",
+  "contact",
+  "month"
+)
 
-# Check for missing values
+numeric_vars <- c(
+  "balance",
+  "emp.var.rate",
+  "cons.price.idx",
+  "cons.conf.idx",
+  "euribor3m",
+  "nr.employed"
+)
+
+# Only use variables available in the dataset
+categorical_vars <- intersect(categorical_vars, names(bank))
+numeric_vars <- intersect(numeric_vars, names(bank))
+
+predictors <- c(categorical_vars, numeric_vars)
+
+# Convert categorical variables into factors
+bank[categorical_vars] <- lapply(
+  bank[categorical_vars], factor
+)
+
+# Keep selected predictors and outcome
+bank_model <- bank[, c(predictors, "y")]
+
+# Preserve original client row numbers
+bank_model$Client_ID <- seq_len(nrow(bank_model))
+
+# Remove missing observations
+bank_model <- na.omit(bank_model)
+
+# Display selected predictors
+predictors
+
+# Check missing values
 colSums(is.na(bank_model))
 
-# Count subscribers and non-subscribers
+# Display subscription counts
 table(bank_model$y)
-
 ```
 
-# 2. Create Training and Testing Sets
+Call duration is excluded because the bank would not know
+the duration of a call before contacting a client.
 
-The dataset is divided into 70% training data and 30% testing data. The training data is used to build the models, while the testing data is used to evaluate their predictions.
+# 3. Exploratory Data Analysis
 
-The split is stratified by the outcome so that both datasets maintain similar proportions of subscribers and non-subscribers.
+## Subscription Distribution
+
+```{r subscription-distribution}
+subscription_counts <- table(bank_model$y)
+
+subscription_counts
+
+prop.table(subscription_counts)
+
+barplot(
+  subscription_counts,
+  main = "Term Deposit Subscription",
+  xlab = "Subscribed",
+  ylab = "Number of Clients",
+  col = c("steelblue", "darkgreen")
+)
+```
+
+## Subscription Rate by Age Group
+
+```{r age-analysis}
+age_table <- prop.table(
+  table(bank_model$age_group, bank_model$y),
+  margin = 1
+)
+
+age_table
+
+barplot(
+  age_table[, "yes"] * 100,
+  main = "Subscription Rate by Age Group",
+  xlab = "Age Group",
+  ylab = "Subscription Rate (%)",
+  col = "steelblue"
+)
+```
+
+## Subscription Rate by Job
+
+```{r job-analysis}
+job_table <- prop.table(
+  table(bank_model$job, bank_model$y),
+  margin = 1
+)
+
+job_rates <- sort(
+  job_table[, "yes"] * 100,
+  decreasing = TRUE
+)
+
+job_rates
+
+barplot(
+  job_rates,
+  main = "Subscription Rate by Job",
+  ylab = "Subscription Rate (%)",
+  col = "steelblue",
+  las = 2,
+  cex.names = 0.7
+)
+```
+
+## Subscription Rate by Contact Month
+
+```{r month-analysis}
+month_table <- prop.table(
+  table(bank_model$month, bank_model$y),
+  margin = 1
+)
+
+month_order <- intersect(
+  tolower(month.abb),
+  rownames(month_table)
+)
+
+month_rates <- month_table[month_order, "yes"] * 100
+
+month_rates
+
+barplot(
+  month_rates,
+  main = "Subscription Rate by Contact Month",
+  xlab = "Month",
+  ylab = "Subscription Rate (%)",
+  col = "steelblue"
+)
+```
+
+# 4. Training and Testing Data
+
+The dataset is separated into 70% training data and
+30% testing data.
 
 ```{r split-data}
 
-set.seed(123)
-
-# Separate rows by outcome
 no_rows <- which(bank_model$y == "no")
 yes_rows <- which(bank_model$y == "yes")
 
-# Select 70% from each outcome group
-train_no <- sample(no_rows,
-                   size = floor(0.70 * length(no_rows)))
+train_no <- sample(
+  no_rows,
+  size = floor(0.70 * length(no_rows))
+)
 
-train_yes <- sample(yes_rows,
-                    size = floor(0.70 * length(yes_rows)))
+train_yes <- sample(
+  yes_rows,
+  size = floor(0.70 * length(yes_rows))
+)
 
-# Combine training rows
 train_rows <- c(train_no, train_yes)
 
-# Create training and testing datasets
-train_data <- bank_model[train_rows, ]
-test_data <- bank_model[-train_rows, ]
+test_rows <- setdiff(
+  seq_len(nrow(bank_model)),
+  train_rows
+)
 
-# Check dataset sizes
+train_data <- bank_model[train_rows, ]
+test_data <- bank_model[test_rows, ]
+
 nrow(train_data)
 nrow(test_data)
 
-# Check outcome proportions
 prop.table(table(train_data$y))
 prop.table(table(test_data$y))
-
 ```
 
-# 3. k-Nearest Neighbors (Mod 4)
+# 5. k-Nearest Neighbors (Mod 4)
 
-k-Nearest Neighbors classifies a client by comparing the client's characteristics with clients in the training data. It finds the k closest clients and predicts the outcome that receives the majority vote.
+## Prepare k-NN Predictors
 
-Because k-NN calculates distances numerically, the categorical predictors must be converted into dummy variables.
+```{r knn-preparation}
+# Create full dummy variables for each categorical predictor
+dummy_list <- lapply(categorical_vars, function(variable) {
 
-```{r knn-model}
+  values <- bank_model[[variable]]
 
-# Convert categorical variables into dummy variables
-x_all <- model.matrix(
-  ~ age_group + job + month - 1,
-  data = bank_model
-)
+  dummy <- outer(
+    as.character(values),
+    levels(values),
+    FUN = "=="
+  ) * 1
 
-# Separate training and testing predictors
+  colnames(dummy) <- paste(
+    variable,
+    levels(values),
+    sep = "_"
+  )
+
+  dummy
+})
+
+x_all <- do.call(cbind, dummy_list)
+
+# Add standardized numerical predictors
+for (variable in numeric_vars) {
+
+  train_mean <- mean(train_data[[variable]])
+  train_sd <- sd(train_data[[variable]])
+
+  if (is.finite(train_sd) && train_sd > 0) {
+
+    scaled_values <- (
+      bank_model[[variable]] - train_mean
+    ) / train_sd
+
+    x_all <- cbind(x_all, scaled_values)
+
+    colnames(x_all)[ncol(x_all)] <- variable
+  }
+}
+
 x_train <- x_all[train_rows, , drop = FALSE]
-x_test <- x_all[-train_rows, , drop = FALSE]
+x_test <- x_all[test_rows, , drop = FALSE]
 
-# Training outcome
 train_y <- train_data$y
 
-# Select k
+dim(x_train)
+dim(x_test)
+```
+
+## Run the k-NN Model
+
+The class package is used to perform k-NN classification.
+A fallback function is included because categorical data
+can create a large number of equal-distance neighbors,
+which may cause the standard knn function to return an error.
+
+The fallback randomly selects among equally close neighbors
+without changing the original predictor values.
+
+```{r knn-model}
 k_value <- 5
 
-# Run k-NN
-set.seed(123)
 
-knn_prediction <- class::knn(
-  train = x_train,
-  test = x_test,
-  cl = train_y,
-  k = k_value
-)
+
+# Base R fallback for excessive distance ties
+knn_fallback <- function(train, test, cl, k = 5) {
+
+  probability_yes <- numeric(nrow(test))
+
+  train_squared <- rowSums(train^2)
+
+  # Process test clients in batches
+  batch_size <- 100
+
+  for (start in seq(1, nrow(test), by = batch_size)) {
+
+    finish <- min(
+      start + batch_size - 1,
+      nrow(test)
+    )
+
+    batch <- test[start:finish, , drop = FALSE]
+
+    distances <- outer(
+      train_squared,
+      rowSums(batch^2),
+      "+"
+    ) - 2 * tcrossprod(train, batch)
+
+    distances <- pmax(distances, 0)
+
+    for (j in seq_len(nrow(batch))) {
+
+      d <- round(distances[, j], digits = 10)
+
+      kth_distance <- sort(
+        d,
+        partial = k
+      )[k]
+
+      closer <- which(d < kth_distance)
+      tied <- which(d == kth_distance)
+
+      needed <- k - length(closer)
+
+      selected <- tied[
+        sample.int(length(tied), size = needed)
+      ]
+
+      neighbors <- c(closer, selected)
+
+      probability_yes[start + j - 1] <- mean(
+        cl[neighbors] == "yes"
+      )
+    }
+  }
+
+  prediction <- ifelse(
+    probability_yes >= 0.5,
+    "yes",
+    "no"
+  )
+
+  list(
+    prediction = factor(
+      prediction,
+      levels = c("no", "yes")
+    ),
+    probability_yes = probability_yes
+  )
+}
+
+# Attempt to use class::knn()
+knn_model <- tryCatch({
+
+  prediction <- class::knn(
+    train = x_train,
+    test = x_test,
+    cl = train_y,
+    k = k_value,
+    prob = TRUE,
+    use.all = FALSE
+  )
+
+  winning_probability <- attr(prediction, "prob")
+
+  probability_yes <- ifelse(
+    prediction == "yes",
+    winning_probability,
+    1 - winning_probability
+  )
+
+  list(
+    prediction = prediction,
+    probability_yes = probability_yes
+  )
+
+}, error = function(e) {
+
+  message("Using fallback k-NN: ", conditionMessage(e))
+
+  
+
+  knn_fallback(
+    train = x_train,
+    test = x_test,
+    cl = train_y,
+    k = k_value
+  )
+})
+
+knn_prediction <- knn_model$prediction
+knn_probability_yes <- knn_model$probability_yes
 
 # Confusion matrix
 knn_results <- table(
@@ -152,50 +409,41 @@ knn_results <- table(
 )
 
 knn_results
-
 ```
 
-## Evaluate the k-NN Model
+## k-NN Probability Scores
 
-Accuracy measures the proportion of testing clients classified correctly. Sensitivity measures the proportion of actual subscribers correctly identified by the model.
+The subscription probability score is calculated from the
+proportion of nearest neighbors who subscribed.
 
-```{r knn-evaluation}
+For example, if four of the five nearest neighbors
+subscribed, the client receives a score of 80%.
 
-# Calculate accuracy
-knn_accuracy <- mean(knn_prediction == test_data$y)
+```{r knn-probabilities}
+knn_examples <- data.frame(
+  Client_ID = test_data$Client_ID,
+  Actual = test_data$y,
+  Predicted = knn_prediction,
+  Probability_Yes = knn_probability_yes
+)
 
-# Calculate sensitivity
-knn_sensitivity <- sum(
-  knn_prediction == "yes" & test_data$y == "yes"
-) / sum(test_data$y == "yes")
-
-# Display results
-knn_accuracy
-knn_sensitivity
-
+head(knn_examples, 10)
 ```
 
-# 4. Naive Bayes (Mod 5)
-
-Naive Bayes estimates the probability that a client will subscribe by examining how frequently each characteristic appears among subscribers and non-subscribers.
-
-It combines information from age group, job, and contact month to estimate the probability of subscription.
-
-Unlike k-NN, Naive Bayes can use categorical predictors directly, so dummy-variable conversion is not required.
-
-The following function builds a Naive Bayes classifier using base R. Laplace smoothing is included to prevent zero probabilities when a category does not appear in a particular outcome group.
+# 6. Naive Bayes (Mod 5)
+## Create the Naive Bayes Function
 
 ```{r naive-bayes-function}
+naive_bayes <- function(
+    train_data,
+    test_data,
+    categorical_vars,
+    numeric_vars,
+    outcome = "y",
+    laplace = 1) {
 
-# Create Naive Bayes classification function
-naive_bayes <- function(train_data, test_data,
-                        predictors, outcome = "y",
-                        laplace = 1) {
-
-  # Identify outcome classes
   classes <- levels(train_data[[outcome]])
 
-  # Create matrix for log probabilities
   log_probs <- matrix(
     0,
     nrow = nrow(test_data),
@@ -203,26 +451,20 @@ naive_bayes <- function(train_data, test_data,
     dimnames = list(NULL, classes)
   )
 
-  # Calculate probabilities for each class
   for (cl in classes) {
 
-    # Identify observations belonging to this class
     class_rows <- train_data[[outcome]] == cl
 
-    # Calculate prior probability
-    prior <- (sum(class_rows) + laplace) /
-      (nrow(train_data) + laplace * length(classes))
+    # Prior probability
+    prior <- sum(class_rows) / nrow(train_data)
 
-    # Start with prior probability
     log_probs[, cl] <- log(prior)
 
-    # Calculate conditional probabilities
-    for (variable in predictors) {
+    # Categorical predictors
+    for (variable in categorical_vars) {
 
-      # Get possible values of the predictor
       values <- levels(train_data[[variable]])
 
-      # Count occurrences within the current class
       counts <- table(
         factor(
           train_data[[variable]][class_rows],
@@ -230,20 +472,50 @@ naive_bayes <- function(train_data, test_data,
         )
       )
 
-      # Apply Laplace smoothing
-      conditional_prob <- (counts + laplace) /
-        (sum(class_rows) + laplace * length(values))
+      conditional_prob <- (
+        counts + laplace
+      ) / (
+        sum(class_rows) +
+          laplace * length(values)
+      )
 
-      # Get testing observations
-      client_values <- as.character(test_data[[variable]])
+      client_values <- as.character(
+        test_data[[variable]]
+      )
 
-      # Add log conditional probabilities
       log_probs[, cl] <- log_probs[, cl] +
-        log(as.numeric(conditional_prob[client_values]))
+        log(as.numeric(
+          conditional_prob[client_values]
+        ))
+    }
+
+    # Numerical predictors
+    for (variable in numeric_vars) {
+
+      class_values <- train_data[[variable]][class_rows]
+
+      class_mean <- mean(class_values)
+      class_sd <- sd(class_values)
+
+      # Prevent division by zero
+      if (!is.finite(class_sd) || class_sd == 0) {
+        class_sd <- max(
+          sd(train_data[[variable]]),
+          0.000001
+        )
+      }
+
+      log_probs[, cl] <- log_probs[, cl] +
+        dnorm(
+          test_data[[variable]],
+          mean = class_mean,
+          sd = class_sd,
+          log = TRUE
+        )
     }
   }
 
-  # Convert log probabilities into probabilities
+  # Convert log probabilities into normalized probabilities
   adjusted_probs <- exp(
     log_probs - apply(log_probs, 1, max)
   )
@@ -251,37 +523,35 @@ naive_bayes <- function(train_data, test_data,
   probabilities <- adjusted_probs /
     rowSums(adjusted_probs)
 
-  # Predict the most likely class
   predictions <- classes[
     max.col(log_probs, ties.method = "first")
   ]
 
-  # Return predictions and probabilities
-  return(list(
-    prediction = factor(predictions, levels = classes),
+  list(
+    prediction = factor(
+      predictions,
+      levels = classes
+    ),
     probabilities = probabilities
-  ))
+  )
 }
-
 ```
 
 ## Run the Naive Bayes Model
 
 ```{r naive-bayes-model}
-
-# Run Naive Bayes using base R
 nb_model <- naive_bayes(
   train_data = train_data,
   test_data = test_data,
-  predictors = c("age_group", "job", "month"),
+  categorical_vars = categorical_vars,
+  numeric_vars = numeric_vars,
   outcome = "y"
 )
 
-# Store predictions
 nb_prediction <- nb_model$prediction
 
-# Store probabilities
-nb_probabilities <- nb_model$probabilities
+nb_probability_yes <- nb_model$probabilities[, "yes"]
+nb_probability_no <- nb_model$probabilities[, "no"]
 
 # Confusion matrix
 nb_results <- table(
@@ -290,89 +560,425 @@ nb_results <- table(
 )
 
 nb_results
-
 ```
 
-## Evaluate the Naive Bayes Model
+## Naive Bayes Probability Scores
 
-Accuracy measures the proportion of testing clients classified correctly. Sensitivity measures the proportion of actual subscribers correctly identified by the model.
-
-```{r naive-bayes-evaluation}
-
-# Calculate accuracy
-nb_accuracy <- mean(nb_prediction == test_data$y)
-
-# Calculate sensitivity
-nb_sensitivity <- sum(
-  nb_prediction == "yes" & test_data$y == "yes"
-) / sum(test_data$y == "yes")
-
-# Display results
-nb_accuracy
-nb_sensitivity
-
-```
-
-## Subscription Probability Examples
-
-The following table displays the actual outcome, predicted outcome, and estimated probability of subscription for the first 10 clients in the testing dataset.
-
-```{r probability-examples}
-
-# Display first 10 testing clients
-probability_examples <- data.frame(
-  Actual = test_data$y[1:10],
-  Predicted = nb_prediction[1:10],
-  Probability_No = nb_probabilities[1:10, "no"],
-  Probability_Yes = nb_probabilities[1:10, "yes"]
+```{r naive-bayes-probabilities}
+nb_examples <- data.frame(
+  Client_ID = test_data$Client_ID,
+  Actual = test_data$y,
+  Predicted = nb_prediction,
+  Probability_No = round(nb_probability_no, 4),
+  Probability_Yes = round(nb_probability_yes, 4)
 )
 
-probability_examples
-
+head(nb_examples, 10)
 ```
 
-# 5. Compare the Models
+# 7. Model Evaluation
 
-The two models are compared using testing accuracy and sensitivity.
+Both models are evaluated using accuracy, sensitivity,
+specificity, precision, and F1 score.
 
-Accuracy measures overall correctness, while sensitivity measures how well the model identifies clients who actually subscribed.
+```{r evaluation-function}
+evaluate_model <- function(prediction, actual) {
+
+  TP <- sum(prediction == "yes" & actual == "yes")
+  TN <- sum(prediction == "no" & actual == "no")
+  FP <- sum(prediction == "yes" & actual == "no")
+  FN <- sum(prediction == "no" & actual == "yes")
+
+  accuracy <- (TP + TN) / (TP + TN + FP + FN)
+
+  sensitivity <- TP / (TP + FN)
+
+  specificity <- TN / (TN + FP)
+
+  precision <- ifelse(
+    TP + FP == 0,
+    0,
+    TP / (TP + FP)
+  )
+
+  f1 <- ifelse(
+    precision + sensitivity == 0,
+    0,
+    2 * precision * sensitivity /
+      (precision + sensitivity)
+  )
+
+  c(
+    Accuracy = accuracy,
+    Sensitivity = sensitivity,
+    Specificity = specificity,
+    Precision = precision,
+    F1_Score = f1
+  )
+}
+
+knn_metrics <- evaluate_model(
+  knn_prediction,
+  test_data$y
+)
+
+nb_metrics <- evaluate_model(
+  nb_prediction,
+  test_data$y
+)
+```
+
+## Compare the Models
 
 ```{r model-comparison}
-
-# Create model comparison table
 model_comparison <- data.frame(
   Model = c("k-Nearest Neighbors", "Naive Bayes"),
-  Accuracy = c(knn_accuracy, nb_accuracy),
-  Sensitivity = c(knn_sensitivity, nb_sensitivity)
+  rbind(knn_metrics, nb_metrics),
+  row.names = NULL
 )
 
-# Display comparison
-model_comparison
+knitr::kable(
+  model_comparison,
+  digits = 4,
+  caption = "Classification Model Comparison"
+)
 
+# Baseline accuracy if every client is predicted as no
+baseline_accuracy <- mean(test_data$y == "no")
+
+baseline_accuracy
 ```
 
-## Identify the Best Model
+## Model Comparison Graph
 
-Identify the model with the higher testing accuracy.
+```{r comparison-graph}
+comparison_matrix <- t(
+  as.matrix(model_comparison[, -1])
+)
+
+barplot(
+  comparison_matrix,
+  beside = TRUE,
+  names.arg = model_comparison$Model,
+  col = c(
+    "steelblue",
+    "darkgreen",
+    "orange",
+    "purple",
+    "gray"
+  ),
+  ylim = c(0, 1.25),
+  main = "Classification Model Performance",
+  ylab = "Performance Score",
+  legend.text = rownames(comparison_matrix),
+  args.legend = list(
+    x = "topright",
+    cex = 0.7
+  )
+)
+```
+
+# 8. ROC Curve and AUC
+
+```{r roc-analysis}
+roc_curve <- function(probabilities, actual) {
+
+  sorted_rows <- order(
+    probabilities,
+    decreasing = TRUE
+  )
+
+  scores <- probabilities[sorted_rows]
+  outcomes <- actual[sorted_rows]
+
+  TP <- cumsum(outcomes == "yes")
+  FP <- cumsum(outcomes == "no")
+
+  # Keep the final observation at each score threshold
+  endpoints <- which(!duplicated(
+    scores,
+    fromLast = TRUE
+  ))
+
+  TPR <- c(
+    0,
+    TP[endpoints] / sum(actual == "yes")
+  )
+
+  FPR <- c(
+    0,
+    FP[endpoints] / sum(actual == "no")
+  )
+
+  data.frame(FPR = FPR, TPR = TPR)
+}
+
+calculate_auc <- function(roc) {
+
+  sum(
+    diff(roc$FPR) *
+      (
+        head(roc$TPR, -1) +
+          tail(roc$TPR, -1)
+      ) / 2
+  )
+}
+
+knn_roc <- roc_curve(
+  knn_probability_yes,
+  test_data$y
+)
+
+nb_roc <- roc_curve(
+  nb_probability_yes,
+  test_data$y
+)
+
+knn_auc <- calculate_auc(knn_roc)
+nb_auc <- calculate_auc(nb_roc)
+
+plot(
+  knn_roc$FPR,
+  knn_roc$TPR,
+  type = "l",
+  col = "blue",
+  lwd = 2,
+  xlab = "False Positive Rate",
+  ylab = "True Positive Rate",
+  main = "ROC Curve Comparison"
+)
+
+lines(
+  nb_roc$FPR,
+  nb_roc$TPR,
+  col = "darkgreen",
+  lwd = 2
+)
+
+abline(0, 1, lty = 2)
+
+legend(
+  "bottomright",
+  legend = c(
+    paste("k-NN AUC:", round(knn_auc, 3)),
+    paste("Naive Bayes AUC:", round(nb_auc, 3))
+  ),
+  col = c("blue", "darkgreen"),
+  lwd = 2
+)
+
+model_comparison$AUC <- c(knn_auc, nb_auc)
+
+knitr::kable(model_comparison, digits = 4)
+```
+
+# 9. Targeted Calling Performance
+
+```{r targeted-calling}
+
+
+targeted_performance <- function(
+    probabilities,
+    actual,
+    fraction = 0.20) {
+
+  ranked_rows <- order(
+    -probabilities,
+    runif(length(probabilities))
+  )
+
+  number_to_call <- ceiling(
+    length(actual) * fraction
+  )
+
+  selected <- ranked_rows[
+    seq_len(number_to_call)
+  ]
+
+  subscribers <- sum(actual[selected] == "yes")
+
+  response_rate <- subscribers / number_to_call
+
+  overall_rate <- mean(actual == "yes")
+
+  lift <- response_rate / overall_rate
+
+  subscriber_capture <- subscribers /
+    sum(actual == "yes")
+
+  c(
+    Clients_Called = number_to_call,
+    Subscribers = subscribers,
+    Response_Rate = response_rate,
+    Lift = lift,
+    Subscriber_Capture = subscriber_capture
+  )
+}
+
+knn_targeted <- targeted_performance(
+  knn_probability_yes,
+  test_data$y
+)
+
+nb_targeted <- targeted_performance(
+  nb_probability_yes,
+  test_data$y
+)
+
+targeted_comparison <- data.frame(
+  Model = c("k-Nearest Neighbors", "Naive Bayes"),
+  rbind(knn_targeted, nb_targeted),
+  row.names = NULL
+)
+
+knitr::kable(
+  targeted_comparison,
+  digits = 4,
+  caption = "Performance When Calling the Top 20% of Clients"
+)
+```
+
+# 10. Select the Best Model
+
 
 ```{r best-model}
-
 best_model <- model_comparison$Model[
-  which.max(model_comparison$Accuracy)
+  which.max(model_comparison$AUC)
 ]
 
 best_model
 
+if (best_model == "k-Nearest Neighbors") {
+
+  final_prediction <- knn_prediction
+  final_probability <- knn_probability_yes
+
+} else {
+
+  final_prediction <- nb_prediction
+  final_probability <- nb_probability_yes
+}
 ```
 
-# 6. Conclusion
+# 11. Rank Clients by Call Priority
 
-The k-Nearest Neighbors model predicts subscription by finding clients with similar age groups, jobs, and contact months, then using the majority outcome among those neighbors.
+Clients are ranked from the highest subscription
+probability score to the lowest.
 
-The Naive Bayes model uses the frequency of each characteristic among subscribers and non-subscribers to estimate the probability that a client will subscribe.
+The following priority groups are used:
+- High Priority: Top 20% of clients.
+- Medium Priority: Next 30% of clients.
+- Low Priority: Remaining 50% of clients.
 
-The model comparison table shows which method performed better on the testing data. A higher accuracy means that the model made more correct predictions overall. Sensitivity is also important because it measures how well the model identifies clients who actually subscribed.
 
-The model with the higher accuracy may not always be the best choice if identifying subscribers is the main goal.
+```{r client-ranking}
+client_ranking <- data.frame(
+  Client_ID = test_data$Client_ID,
+  Age_Group = test_data$age_group,
+  Job = test_data$job,
+  Marital = test_data$marital,
+  Education = test_data$education,
+  Housing_Loan = test_data$housing,
+  Personal_Loan = test_data$loan,
+  Contact_Type = test_data$contact,
+  Contact_Month = test_data$month,
+  kNN_Probability = knn_probability_yes,
+  NB_Probability = nb_probability_yes,
+  Predicted = final_prediction,
+  Probability_Yes = final_probability,
+  Actual = test_data$y
+)
 
-This analysis uses age group, job, and contact month as predictors. Other variables in the original dataset are not included in these models.
+# Rank clients by subscription probability
+
+
+client_ranking <- client_ranking[
+  order(
+    -client_ranking$Probability_Yes,
+    runif(nrow(client_ranking))
+  ),
+]
+
+client_ranking$Rank <- seq_len(
+  nrow(client_ranking)
+)
+
+client_ranking$Priority <- ifelse(
+  client_ranking$Rank <=
+    ceiling(0.20 * nrow(client_ranking)),
+  "High",
+  ifelse(
+    client_ranking$Rank <=
+      ceiling(0.50 * nrow(client_ranking)),
+    "Medium",
+    "Low"
+  )
+)
+
+# Display the top 20 clients
+knitr::kable(
+  head(
+    client_ranking[, c(
+      "Rank",
+      "Client_ID",
+      "Age_Group",
+      "Job",
+      "Predicted",
+      "Probability_Yes",
+      "Priority"
+    )],
+    20
+  ),
+  digits = 4
+)
+```
+
+## Call Priority Distribution
+
+```{r priority-distribution}
+priority_counts <- table(
+  factor(
+    client_ranking$Priority,
+    levels = c("High", "Medium", "Low")
+  )
+)
+
+priority_counts
+
+barplot(
+  priority_counts,
+  main = "Client Call Priority",
+  xlab = "Priority",
+  ylab = "Number of Clients",
+  col = c("darkgreen", "orange", "steelblue")
+)
+```
+
+## Actual Subscription Rate by Priority
+
+```{r priority-performance}
+priority_table <- table(
+  factor(
+    client_ranking$Priority,
+    levels = c("High", "Medium", "Low")
+  ),
+  client_ranking$Actual
+)
+
+priority_table
+
+priority_rates <- prop.table(
+  priority_table,
+  margin = 1
+)
+
+priority_rates
+
+barplot(
+  priority_rates[, "yes"] * 100,
+  main = "Subscription Rate by Call Priority",
+  xlab = "Call Priority",
+  ylab = "Actual Subscription Rate (%)",
+  col = c("darkgreen", "orange", "steelblue")
+)
+```
