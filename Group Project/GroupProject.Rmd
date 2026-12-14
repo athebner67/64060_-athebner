@@ -26,6 +26,8 @@ str(bank)
 
 # 2. Prepare the Data
 
+set.seed(123)
+
 The predictors include demographic information, financial
 information, and contact information.
 
